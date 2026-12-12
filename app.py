@@ -77,6 +77,7 @@ db.update_chat_status = wrapped_update_chat_status
 app = Flask(__name__)
 app.secret_key = os.environ.get("SECRET_KEY", "savan-travels-localhost-secret-2024")
 app.config["MAX_CONTENT_LENGTH"] = 20 * 1024 * 1024  # 20 MB
+app.config["MAX_FORM_MEMORY_SIZE"] = 20 * 1024 * 1024  # 20 MB for large JSON passenger lists
 
 
 # ── gzip compression — typical HTML payloads shrink ~70% ────────────────────
@@ -610,6 +611,52 @@ def send_preview():
                            needs_confirm=needs_confirm)
 
 
+def _extract_selected_passengers(form):
+    """Parse selected passengers from preview form and enforce excluded phones.
+
+    Never falls back to the full unfiltered pending list when passengers_json
+    is missing or invalid, so unchecked rows can never be sent accidentally.
+    """
+    passengers_json = (form.get("passengers_json") or "").strip()
+    if not passengers_json:
+        return None, "No passenger selection received. Please review your selection and try again."
+    try:
+        parsed = json.loads(passengers_json)
+    except Exception:
+        return None, "Invalid passenger selection data. Please try again."
+    if not isinstance(parsed, list):
+        return None, "Invalid passenger selection format. Please try again."
+
+    excluded_phones = set()
+    excluded_raw = (form.get("excluded_phones_json") or "").strip()
+    if excluded_raw:
+        try:
+            ex_list = json.loads(excluded_raw)
+            if isinstance(ex_list, list):
+                for ph in ex_list:
+                    s = str(ph or "").strip()
+                    if s:
+                        excluded_phones.add(s)
+                        digits = "".join(filter(str.isdigit, s))
+                        if digits:
+                            excluded_phones.add(digits)
+        except Exception:
+            pass
+
+    selected = []
+    for p in parsed:
+        if not isinstance(p, dict):
+            continue
+        phone = str(p.get("phone") or "").strip()
+        if not phone:
+            continue
+        digits = "".join(filter(str.isdigit, phone))
+        if phone in excluded_phones or (digits and digits in excluded_phones):
+            continue
+        selected.append(p)
+    return selected, None
+
+
 @app.route("/send/start", methods=["POST"])
 @login_required
 def send_start():
@@ -630,17 +677,10 @@ def send_start():
         flash("WhatsApp API token not configured. Go to Settings first.", "error")
         return redirect(url_for("settings"))
 
-    # Use edited passenger list from table if provided
-    passengers_json = request.form.get("passengers_json", "").strip()
-    if passengers_json:
-        try:
-            passengers = json.loads(passengers_json)
-            # Validate each entry has a phone
-            passengers = [p for p in passengers if p.get("phone")]
-        except Exception:
-            passengers = pending["passengers"]
-    else:
-        passengers = pending["passengers"]
+    passengers, err = _extract_selected_passengers(request.form)
+    if err:
+        flash(err, "error")
+        return redirect(url_for("send_preview"))
 
     if not passengers:
         flash("No passengers to send to. Please check your selection.", "error")
@@ -691,15 +731,14 @@ def send_schedule():
         flash("Invalid schedule time format", "error")
         return redirect(url_for("send_preview"))
 
-    # Use edited passenger list if provided (same as send_start does)
-    passengers_json = request.form.get("passengers_json", "").strip()
-    if passengers_json:
-        try:
-            passengers = [p for p in json.loads(passengers_json) if p.get("phone")]
-        except Exception:
-            passengers = pending["passengers"]
-    else:
-        passengers = pending["passengers"]
+    passengers, err = _extract_selected_passengers(request.form)
+    if err:
+        flash(err, "error")
+        return redirect(url_for("send_preview"))
+
+    if not passengers:
+        flash("No passengers selected to schedule.", "error")
+        return redirect(url_for("send_preview"))
 
     # Optional fixed variable values for this batch (for template vars not in CSV)
     var_overrides = _parse_var_overrides(request.form.get("var_overrides", ""))

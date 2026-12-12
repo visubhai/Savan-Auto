@@ -224,18 +224,31 @@ function applyFilters() {
 
 function updateSelectedCount() {
   let n = 0;
+  let visible = 0;
   document.querySelectorAll('.pax-row').forEach(function(row) {
-    if (row.style.display !== 'none' && row.querySelector('.pax-check').checked) n++;
+    const cb = row.querySelector('.pax-check');
+    row.classList.toggle('skip-row', !cb.checked);
+    if (row.style.display !== 'none') {
+      visible++;
+      if (cb.checked) n++;
+    }
   });
   document.getElementById('selectedC').textContent = n;
   document.getElementById('sendCount').textContent = n;
   document.getElementById('continueBtn').disabled = (n === 0);
+  const checkAll = document.getElementById('checkAll');
+  if (checkAll) {
+    checkAll.checked = visible > 0 && n === visible;
+    checkAll.indeterminate = n > 0 && n < visible;
+  }
 }
 
 function bulkCheck(checked) {
   document.querySelectorAll('.pax-row').forEach(function(row) {
     if (row.style.display !== 'none') {
-      row.querySelector('.pax-check').checked = checked;
+      const cb = row.querySelector('.pax-check');
+      cb.checked = checked;
+      row.classList.toggle('skip-row', !checked);
     }
   });
   updateSelectedCount();

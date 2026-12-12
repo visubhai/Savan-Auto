@@ -88,9 +88,10 @@
       </div>
       {% endif %}
 
-      <form method="POST" action="{{ url_for('send_start') }}" id="sendForm">
+      <form method="POST" action="{{ url_for('send_start') }}" id="sendForm" onsubmit="return handleSendFormSubmit(event)">
         <input type="hidden" name="template_name" id="hiddenTpl" value="{{ default_tpl.name if default_tpl else '' }}">
         <input type="hidden" name="passengers_json" id="passengersJson" value="">
+        <input type="hidden" name="excluded_phones_json" id="excludedPhonesJson" value="">
         <input type="hidden" name="var_overrides" id="sendVarOverrides" value="">
         {% if needs_confirm %}<input type="hidden" name="confirmed" value="yes">{% endif %}
         <button type="button" onclick="submitSend()" class="btn btn-primary" style="width:100%;justify-content:center;font-size:14px;padding:12px;margin-bottom:8px;" id="sendBtn">
@@ -104,6 +105,7 @@
             style="display:none;margin-top:10px;" onsubmit="return prepareSchedule()">
         <input type="hidden" name="template_name" id="scheduleTpl" value="{{ default_tpl.name if default_tpl else '' }}">
         <input type="hidden" name="passengers_json" id="schedulePassengersJson" value="">
+        <input type="hidden" name="excluded_phones_json" id="scheduleExcludedPhonesJson" value="">
         <input type="hidden" name="var_overrides" id="scheduleVarOverrides" value="">
         <label class="input-label" style="margin-top:8px;">Date & Time</label>
         <input type="datetime-local" name="scheduled_for" class="input" style="margin-bottom:8px;" id="scheduleDt">
@@ -125,7 +127,7 @@
         <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
           <label style="font-size:12px;font-weight:700;color:var(--text);display:flex;align-items:center;gap:4px;">
             <span>🗺️ Route:</span>
-            <select id="routeFilterSelect" class="input" style="padding:4px 8px;font-size:12px;height:30px;min-width:170px;" onchange="applyFilters()">
+            <select id="routeFilterSelect" class="input" style="padding:4px 8px;font-size:12px;height:30px;min-width:170px;" onchange="applyFilters(false)">
               <option value="ALL">All Routes ({{ pending.passengers|length }})</option>
               {% for route_name, count in route_counts %}
               <option value="{{ route_name }}">{{ route_name }} ({{ count }})</option>
@@ -135,14 +137,14 @@
 
           <label style="font-size:12px;font-weight:700;color:var(--text);display:flex;align-items:center;gap:4px;">
             <span>📱 Status:</span>
-            <select id="sentStatusSelect" class="input" style="padding:4px 8px;font-size:12px;height:30px;" onchange="applyFilters()">
+            <select id="sentStatusSelect" class="input" style="padding:4px 8px;font-size:12px;height:30px;" onchange="applyFilters(true)">
               <option value="SENT" {% if already_sent_count > 0 %}selected{% endif %}>Already Sent Only ({{ already_sent_count or 0 }})</option>
               <option value="ALL" {% if already_sent_count == 0 %}selected{% endif %}>All Passengers ({{ pending.passengers|length }})</option>
               <option value="NEW">Never Sent Only</option>
             </select>
           </label>
 
-          <input type="text" id="paxSearch" class="input" placeholder="🔍 Search name/phone..." style="padding:4px 10px;font-size:12px;height:30px;width:160px;" oninput="applyFilters()">
+          <input type="text" id="paxSearch" class="input" placeholder="🔍 Search name/phone..." style="padding:4px 10px;font-size:12px;height:30px;width:160px;" oninput="applyFilters(false)">
         </div>
 
         <div style="display:flex;gap:6px;">
@@ -165,7 +167,7 @@
         <div id="routeDetailsContent" style="display:none;padding:10px 18px 14px 18px;border-top:1px dashed var(--border);gap:8px;align-items:center;flex-wrap:wrap;font-size:11.5px;max-height:220px;overflow-y:auto;">
           {% for route_name, count in route_counts %}
           <label class="chk" style="background:#fff;border:1px solid var(--border);border-radius:14px;padding:3px 10px;cursor:pointer;user-select:none;font-size:11.5px;display:inline-flex;align-items:center;gap:5px;box-shadow:0 1px 2px rgba(0,0,0,0.03);">
-            <input type="checkbox" class="route-chip-chk" value="{{ route_name }}" checked onchange="onRouteChipToggle('{{ route_name }}', this.checked)">
+            <input type="checkbox" class="route-chip-chk" value="{{ route_name }}" checked onchange="onRouteChipToggle(this.value, this.checked)">
             <span>{{ route_name }}</span>
             <span style="color:var(--amber);font-weight:800;font-size:10.5px;">({{ count }})</span>
           </label>
@@ -187,7 +189,7 @@
           <thead style="position:sticky;top:0;background:#f8fafc;z-index:2;">
             <tr>
               <th style="padding:9px 10px;text-align:center;width:36px;">
-                <input type="checkbox" id="checkAll" checked style="cursor:pointer;" onchange="toggleAll(this.checked)">
+                <input type="checkbox" id="checkAll" checked style="cursor:pointer;" onchange="toggleFilteredCheckboxes(this.checked)">
               </th>
               <th style="padding:9px 10px;text-align:left;font-size:10px;font-weight:600;letter-spacing:0.06em;color:var(--muted);text-transform:uppercase;">#</th>
               <th style="padding:9px 10px;text-align:left;font-size:10px;font-weight:600;letter-spacing:0.06em;color:var(--muted);text-transform:uppercase;">Name</th>
@@ -198,9 +200,9 @@
           </thead>
           <tbody id="passengerBody">
             {% for p in pending.passengers %}
-            <tr data-idx="{{ loop.index0 }}" class="pax-row" style="border-bottom:1px solid rgba(15,23,42,0.03);">
+            <tr data-idx="{{ loop.index0 }}" class="pax-row {% if already_sent_count > 0 and not p.already_sent %}skip-row{% endif %}" style="border-bottom:1px solid rgba(15,23,42,0.03);">
               <td style="padding:7px 10px;text-align:center;">
-                <input type="checkbox" class="pax-check" checked style="cursor:pointer;">
+                <input type="checkbox" class="pax-check" {% if already_sent_count == 0 or p.already_sent %}checked{% endif %} style="cursor:pointer;">
               </td>
               <td style="padding:7px 10px;color:var(--muted);font-size:11px;">{{ loop.index }}</td>
               <td style="padding:7px 10px;">
@@ -364,58 +366,147 @@ function moveFocus(el, backward) {
 }
 
 // ── Checkbox management ──
+// Track rows manually unchecked by the user so filter/search changes NEVER re-check them.
+const manuallyUnchecked = new Set();
+
+function isStatusMatch(p, statusVal) {
+  const isSent = !!p.already_sent;
+  if (statusVal === 'NEW') return !isSent;
+  if (statusVal === 'SENT') return isSent;
+  return true;
+}
+
+function syncCheckAllState() {
+  const checkAll = document.getElementById('checkAll');
+  if (!checkAll) return;
+  const visibleRows = [...document.querySelectorAll('.pax-row')].filter(r => r.style.display !== 'none');
+  if (visibleRows.length === 0) {
+    checkAll.checked = false;
+    checkAll.indeterminate = false;
+    return;
+  }
+  const checkedCount = visibleRows.filter(r => r.querySelector('.pax-check')?.checked).length;
+  checkAll.checked = (checkedCount === visibleRows.length);
+  checkAll.indeterminate = (checkedCount > 0 && checkedCount < visibleRows.length);
+}
+
+function syncRouteChipsState() {
+  const chips = document.querySelectorAll('.route-chip-chk');
+  if (!chips.length) return;
+  const statusVal = document.getElementById('sentStatusSelect')?.value || 'ALL';
+  const stats = {};
+  document.querySelectorAll('.pax-row').forEach((row) => {
+    const idx = parseInt(row.dataset.idx, 10);
+    const p = passengers[idx];
+    if (!p || !isStatusMatch(p, statusVal)) return;
+    const r = p.route || 'Unspecified';
+    if (!stats[r]) stats[r] = { total: 0, checked: 0 };
+    stats[r].total++;
+    if (row.querySelector('.pax-check')?.checked) stats[r].checked++;
+  });
+  chips.forEach((chip) => {
+    const s = stats[chip.value];
+    if (!s || s.total === 0) {
+      chip.checked = false;
+      chip.indeterminate = false;
+      return;
+    }
+    chip.checked = (s.checked === s.total);
+    chip.indeterminate = (s.checked > 0 && s.checked < s.total);
+  });
+}
+
 function updateCounts() {
   const rows = document.querySelectorAll('.pax-row');
   let selected = 0;
-  rows.forEach((row, i) => {
+  let shown = 0;
+  rows.forEach((row) => {
     const cb = row.querySelector('.pax-check');
-    if (cb.checked) selected++;
+    const checked = !!(cb && cb.checked);
+    row.classList.toggle('skip-row', !checked);
+    if (checked) selected++;
+    if (row.style.display !== 'none') shown++;
   });
   document.getElementById('selectedCount').textContent = selected;
   document.getElementById('readyCount').textContent = selected;
   document.getElementById('btnCount').textContent = selected;
   document.getElementById('estCost').textContent = '₹' + (selected * costPerMsg).toFixed(2);
   document.getElementById('estTime').textContent = (selected * delayPerMsg / 60).toFixed(1) + ' min';
-  document.getElementById('tableInfo').textContent = selected + ' selected of ' + rows.length;
+  document.getElementById('tableInfo').textContent =
+    shown < rows.length
+      ? `${shown} shown · ${selected} selected of ${rows.length}`
+      : `${selected} selected of ${rows.length}`;
+  syncCheckAllState();
+  syncRouteChipsState();
 }
 
+// Listen to individual row checkbox toggles so counts, row styling, and manual exclusion stay accurate
+document.getElementById('passengerBody')?.addEventListener('change', function(e) {
+  const cb = e.target;
+  if (!cb || !cb.classList.contains('pax-check')) return;
+  const row = cb.closest('.pax-row');
+  if (!row) return;
+  const idx = parseInt(row.dataset.idx, 10);
+  if (cb.checked) {
+    manuallyUnchecked.delete(idx);
+  } else {
+    manuallyUnchecked.add(idx);
+  }
+  row.classList.toggle('skip-row', !cb.checked);
+  updateCounts();
+});
+
 function toggleAll(checked) {
-  document.querySelectorAll('.pax-check').forEach(cb => {
-    cb.checked = checked;
-    cb.closest('tr').classList.toggle('skip-row', !checked);
+  const statusVal = document.getElementById('sentStatusSelect')?.value || 'ALL';
+  document.querySelectorAll('.pax-row').forEach((row) => {
+    const idx = parseInt(row.dataset.idx, 10);
+    const p = passengers[idx];
+    const cb = row.querySelector('.pax-check');
+    if (!cb || !p) return;
+    if (!checked) {
+      manuallyUnchecked.add(idx);
+      cb.checked = false;
+      row.classList.add('skip-row');
+    } else if (isStatusMatch(p, statusVal)) {
+      manuallyUnchecked.delete(idx);
+      cb.checked = true;
+      row.classList.remove('skip-row');
+    }
   });
-  document.getElementById('checkAll').checked = checked;
   updateCounts();
 }
 
 function selectAll(v) { toggleAll(v); }
 
 // ── Filtering Logic ──
-function applyFilters() {
+// Search & Route filters only control visibility; they never re-check unchecked numbers.
+// Status filter syncs eligibility while strictly preserving manuallyUnchecked exclusions.
+function applyFilters(syncStatusSelection = false) {
   const routeVal = document.getElementById('routeFilterSelect')?.value || 'ALL';
-  const statusVal = document.getElementById('sentStatusSelect')?.value || 'SENT';
+  const statusVal = document.getElementById('sentStatusSelect')?.value || 'ALL';
   const searchVal = (document.getElementById('paxSearch')?.value || '').toLowerCase().trim();
 
   document.querySelectorAll('.pax-row').forEach((row) => {
-    const idx = parseInt(row.dataset.idx);
+    const idx = parseInt(row.dataset.idx, 10);
     const p = passengers[idx];
     if (!p) return;
     const pRoute = p.route || 'Unspecified';
     const pName = (p.name || '').toLowerCase();
     const pPhone = (p.phone || '').toLowerCase();
-    const isSent = !!p.already_sent;
+    const statusOk = isStatusMatch(p, statusVal);
 
-    let show = true;
+    let show = statusOk;
     if (routeVal !== 'ALL' && pRoute !== routeVal) show = false;
-    if (statusVal === 'NEW' && isSent) show = false;
-    if (statusVal === 'SENT' && !isSent) show = false;
     if (searchVal && !pName.includes(searchVal) && !pPhone.includes(searchVal) && !pRoute.toLowerCase().includes(searchVal)) show = false;
 
     row.style.display = show ? '' : 'none';
-    const cb = row.querySelector('.pax-check');
-    if (cb) {
-      cb.checked = show;
-      row.classList.toggle('skip-row', !show);
+    if (syncStatusSelection) {
+      const cb = row.querySelector('.pax-check');
+      if (cb) {
+        const shouldCheck = statusOk && !manuallyUnchecked.has(idx);
+        cb.checked = shouldCheck;
+        row.classList.toggle('skip-row', !shouldCheck);
+      }
     }
   });
   updateCounts();
@@ -434,21 +525,43 @@ function toggleRouteDetails() {
   }
 }
 
-// Initial filter apply on page load
-(function() {
-  setTimeout(applyFilters, 50);
-})();
+// Initial filter apply synchronously on page load (no timer race)
+applyFilters(true);
+
+window.addEventListener('pageshow', function(e) {
+  if (e.persisted) {
+    document.querySelectorAll('.pax-row').forEach((row) => {
+      const idx = parseInt(row.dataset.idx, 10);
+      const cb = row.querySelector('.pax-check');
+      if (cb) {
+        if (!cb.checked) manuallyUnchecked.add(idx);
+        else manuallyUnchecked.delete(idx);
+        row.classList.toggle('skip-row', !cb.checked);
+      }
+    });
+    updateCounts();
+  }
+});
 
 function onRouteChipToggle(routeName, isChecked) {
+  const statusVal = document.getElementById('sentStatusSelect')?.value || 'ALL';
   document.querySelectorAll('.pax-row').forEach((row) => {
-    const idx = parseInt(row.dataset.idx);
+    const idx = parseInt(row.dataset.idx, 10);
     const p = passengers[idx];
     if (!p) return;
     const pRoute = p.route || 'Unspecified';
     if (pRoute === routeName) {
       const cb = row.querySelector('.pax-check');
-      cb.checked = isChecked;
-      row.classList.toggle('skip-row', !isChecked);
+      if (!cb) return;
+      if (!isChecked) {
+        manuallyUnchecked.add(idx);
+        cb.checked = false;
+        row.classList.add('skip-row');
+      } else if (isStatusMatch(p, statusVal)) {
+        manuallyUnchecked.delete(idx);
+        cb.checked = true;
+        row.classList.remove('skip-row');
+      }
     }
   });
   updateCounts();
@@ -457,7 +570,14 @@ function onRouteChipToggle(routeName, isChecked) {
 function toggleFilteredCheckboxes(isChecked) {
   document.querySelectorAll('.pax-row').forEach((row) => {
     if (row.style.display !== 'none') {
+      const idx = parseInt(row.dataset.idx, 10);
       const cb = row.querySelector('.pax-check');
+      if (!cb) return;
+      if (isChecked) {
+        manuallyUnchecked.delete(idx);
+      } else {
+        manuallyUnchecked.add(idx);
+      }
       cb.checked = isChecked;
       row.classList.toggle('skip-row', !isChecked);
     }
@@ -465,13 +585,52 @@ function toggleFilteredCheckboxes(isChecked) {
   updateCounts();
 }
 
-// ── Submit ──
-function submitSend() {
+function flushActiveEdits() {
+  document.querySelectorAll('.editable.editing input').forEach(inp => inp.blur());
+}
+
+function collectSelectedAndExcluded() {
+  flushActiveEdits();
   const selected = [];
-  document.querySelectorAll('.pax-row').forEach((row, i) => {
+  const selectedPhones = new Set();
+  const selectedDigits = new Set();
+  const uncheckedPhones = new Set();
+  const normDigits = s => String(s || '').replace(/\D/g, '');
+
+  document.querySelectorAll('.pax-row').forEach((row) => {
+    const idx = parseInt(row.dataset.idx, 10);
+    const p = passengers[idx];
+    if (!p) return;
     const cb = row.querySelector('.pax-check');
-    if (cb.checked) selected.push(passengers[parseInt(row.dataset.idx)]);
+    const phone = String(p.phone || '').trim();
+    if (cb && cb.checked) {
+      selected.push(p);
+      if (phone) {
+        selectedPhones.add(phone);
+        const d = normDigits(phone);
+        if (d) selectedDigits.add(d);
+      }
+    } else if (phone) {
+      uncheckedPhones.add(phone);
+    }
   });
+
+  const excludedPhones = [...uncheckedPhones].filter(ph => {
+    const d = normDigits(ph);
+    return !selectedPhones.has(ph) && (!d || !selectedDigits.has(d));
+  });
+  return { selected, excludedPhones };
+}
+
+// ── Submit ──
+function handleSendFormSubmit(e) {
+  e.preventDefault();
+  submitSend();
+  return false;
+}
+
+function submitSend() {
+  const { selected, excludedPhones } = collectSelectedAndExcluded();
 
   if (selected.length === 0) {
     alert('No passengers selected! Check at least one row.');
@@ -490,21 +649,19 @@ function submitSend() {
   }
 
   document.getElementById('passengersJson').value = JSON.stringify(selected);
+  document.getElementById('excludedPhonesJson').value = JSON.stringify(excludedPhones);
   document.getElementById('sendVarOverrides').value = collectVarOverrides();
   document.getElementById('hiddenTpl').value = tplName;
   const btn = document.getElementById('sendBtn');
   btn.disabled = true;
   btn.innerHTML = '⏳ Starting…';
+  if (window.showGlobalLoader) window.showGlobalLoader();
   document.getElementById('sendForm').submit();
 }
 
 // ── Schedule: populate passengers before submit ──
 function prepareSchedule() {
-  const selected = [];
-  document.querySelectorAll('#passengerBody .pax-row').forEach(row => {
-    const cb = row.querySelector('.pax-check');
-    if (cb.checked) selected.push(passengers[parseInt(row.dataset.idx)]);
-  });
+  const { selected, excludedPhones } = collectSelectedAndExcluded();
   if (selected.length === 0) {
     alert('No passengers selected!');
     return false;
@@ -516,6 +673,7 @@ function prepareSchedule() {
     return false;
   }
   document.getElementById('schedulePassengersJson').value = JSON.stringify(selected);
+  document.getElementById('scheduleExcludedPhonesJson').value = JSON.stringify(excludedPhones);
   document.getElementById('scheduleVarOverrides').value = collectVarOverrides();
   document.getElementById('scheduleTpl').value = tplName;
   return true;
