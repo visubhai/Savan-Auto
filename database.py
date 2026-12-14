@@ -829,14 +829,19 @@ else:
     def get_unread_count():
         return _db().chats.count_documents({"direction": "in", "read": 0})
 
-    def update_chat_status(wa_message_id, status):
+    def update_chat_status(wa_message_id, status, error_message=None):
+        chat_update = {"status": status}
+        msg_update = {"status": status}
+        if error_message:
+            chat_update["error_message"] = error_message
+            msg_update["error_message"] = error_message
         _db().chats.update_one(
             {"wa_message_id": wa_message_id},
-            {"$set": {"status": status}},
+            {"$set": chat_update},
         )
         _db().messages.update_one(
             {"wa_message_id": wa_message_id},
-            {"$set": {"status": status}},
+            {"$set": msg_update},
         )
 
     def get_new_messages(phone, after_id):

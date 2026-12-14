@@ -2256,9 +2256,21 @@ def webhook_receive():
                         except Exception as e:
                             app.logger.error(f"Inbound dispatch failed: {e}")
 
-                # ── Status updates (sent → delivered → read) ───────────────
+                # ── Status updates (sent → delivered → read / failed) ────────
                 for st in value.get("statuses", []):
-                    db.update_chat_status(st.get("id", ""), st.get("status", ""))
+                    err_text = None
+                    if st.get("status") == "failed" and st.get("errors"):
+                        parts = []
+                        for e in st.get("errors") or []:
+                            code = e.get("code", "")
+                            title = e.get("title") or e.get("message") or ""
+                            details = ((e.get("error_data") or {}).get("details") or "").strip()
+                            msg = f"[{code}] {title}".strip()
+                            if details and details not in title:
+                                msg += f" — {details}"
+                            parts.append(msg)
+                        err_text = "; ".join(parts) or None
+                    db.update_chat_status(st.get("id", ""), st.get("status", ""), error_message=err_text)
 
     except Exception as e:
         app.logger.error(f"Webhook error: {e}")
@@ -2435,6 +2447,7 @@ def inbox_chat_pane(phone):
             route=b.get("route"),
             platform=b.get("platform"),
             template_name=tname,
+            params=b.get("params"),
         )
         content = rendered or f"📋 Sent template: {tname}"
         messages.append({
@@ -2526,9 +2539,10 @@ def inbox_send_template():
     if (tpl.get("status") or "").lower() not in ("approved", "active"):
         return jsonify({"ok": False, "error": f"template not approved (status: {tpl.get('status')})"}), 400
 
-    # Build positional params, padding with "—" if user supplied fewer.
+    # Build positional params, padding blank/missing values with "—" so Meta
+    # never rejects empty string parameters.
     var_count = int(tpl.get("variable_count") or 0)
-    params = [str(p).strip() for p in params_in][:var_count]
+    params = [(str(p).strip() or "—") for p in params_in][:var_count]
     while len(params) < var_count:
         params.append("—")
 
@@ -2542,7 +2556,17 @@ def inbox_send_template():
         header_media_id=tpl.get("header_media_id"),
     )
     if not ok:
-        return jsonify({"ok": False, "error": result}), 400
+        err_msg = result
+        if "[131000]" in str(result):
+            info = api.get_phone_info_cached() or {}
+            health = info.get("health_status") or {}
+            if info.get("name_status") == "DECLINED" or health.get("can_send_message") == "LIMITED":
+                err_msg += (
+                    f"\n\nMeta Account Notice: Display name status is {info.get('name_status', 'LIMITED')} "
+                    f"and messaging tier is {info.get('messaging_limit_tier', 'TIER_250')}. "
+                    "Approve your display name in Meta WhatsApp Manager or check Meta Business Support."
+                )
+        return jsonify({"ok": False, "error": err_msg}), 400
 
     # Render the body with the exact variable values used so the chat shows
     # what the customer actually received, not just the template name.
@@ -2753,16 +2777,26 @@ def dashboard_wa_limit():
         next_remaining = max(0, next_target - last7)
         next_pct = min(100, round(last7 * 100 / next_target))
 
+    health = info.get("health_status") or {}
+    health_notes = []
+    for ent in (health.get("entities") or []):
+        if ent.get("entity_type") == "PHONE_NUMBER":
+            health_notes.extend(ent.get("additional_info") or [])
+
     return jsonify({
         "ok":                True,
         "tier":              info.get("messaging_limit_tier") or "—",
         "tier_label":        tier_label_str,
+        "api_limit":         api_limit,
         "tier_source":       tier_source,           # "api" or "manual"
         "limit":             limit,
         "used":              used,
         "remaining":         remaining,
         "percent":           pct,
         "quality":           info.get("quality_rating", "—"),
+        "name_status":       info.get("name_status", ""),
+        "health_can_send":   health.get("can_send_message", ""),
+        "health_notes":      health_notes,
         "display_phone":     info.get("display_phone_number", ""),
         "verified_name":     info.get("verified_name", ""),
         # Upgrade path

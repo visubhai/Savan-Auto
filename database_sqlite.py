@@ -962,16 +962,22 @@ def get_unread_count():
         ).fetchone()["c"]
 
 
-def update_chat_status(wa_message_id, status):
+def update_chat_status(wa_message_id, status, error_message=None):
     with get_db() as db:
         db.execute(
             "UPDATE chats SET status=? WHERE wa_message_id=?",
             (status, wa_message_id),
         )
-        db.execute(
-            "UPDATE messages SET status=? WHERE wa_message_id=?",
-            (status, wa_message_id),
-        )
+        if error_message:
+            db.execute(
+                "UPDATE messages SET status=?, error_message=? WHERE wa_message_id=?",
+                (status, error_message, wa_message_id),
+            )
+        else:
+            db.execute(
+                "UPDATE messages SET status=? WHERE wa_message_id=?",
+                (status, wa_message_id),
+            )
 
 
 def get_new_messages(phone, after_id):

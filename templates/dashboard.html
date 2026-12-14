@@ -86,6 +86,7 @@
     </div>
   </div>
 
+  <div id="waHealthWarn" style="display:none;margin-top:10px;font-size:12px;color:#92400e;background:#fef3c7;border:1px solid #fde68a;border-radius:6px;padding:8px 12px;"></div>
   <div id="waError" style="display:none;margin-top:10px;font-size:12px;color:var(--error);background:#fee2e2;border:1px solid #fecaca;border-radius:6px;padding:8px 12px;"></div>
 </div>
 
@@ -251,6 +252,26 @@ function loadWaLimit(forceFresh) {
       q.style.color = (d.quality === 'GREEN') ? 'var(--success)' :
                       (d.quality === 'YELLOW') ? '#ca8a04' :
                       (d.quality === 'RED') ? 'var(--error)' : 'var(--muted)';
+
+      // Surface Meta account / display-name / tier warnings even when manual override is set
+      var warn = document.getElementById('waHealthWarn');
+      if (warn) {
+        var warns = [];
+        if (d.name_status === 'DECLINED') {
+          warns.push('Meta Display Name is DECLINED (actual Meta tier: ' + (d.tier || 'TIER_250') + ').');
+        } else if (d.health_can_send === 'LIMITED') {
+          warns.push('Meta sending status is LIMITED (actual Meta tier: ' + (d.tier || '—') + ').');
+        }
+        if (Array.isArray(d.health_notes) && d.health_notes.length) {
+          warns.push(d.health_notes.join(' '));
+        }
+        if (warns.length) {
+          warn.textContent = '⚠ ' + warns.join(' ');
+          warn.style.display = '';
+        } else {
+          warn.style.display = 'none';
+        }
+      }
 
     })
     .catch(function(e) {

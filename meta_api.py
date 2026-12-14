@@ -42,6 +42,62 @@ class WhatsAppAPI:
         except Exception as e:
             return False, str(e)
 
+    _TRANSIENT_ERROR_CODES = {1, 2, 131000, 131016}
+
+    @staticmethod
+    def _parse_api_error(r):
+        """Extract (code, formatted_message) from a failed Meta Graph API response."""
+        try:
+            err = r.json().get("error", {}) or {}
+            msg = err.get("message", r.text[:200])
+            code = err.get("code", r.status_code)
+            details = ((err.get("error_data") or {}).get("details") or "").strip()
+            trace = (err.get("fbtrace_id") or "").strip()
+            parts = [f"[{code}] {msg}"]
+            if details and details not in msg:
+                parts.append(details)
+            if trace:
+                parts.append(f"fbtrace_id: {trace}")
+            return code, " — ".join(parts)
+        except Exception:
+            return r.status_code, f"HTTP {r.status_code}: {r.text[:200]}"
+
+    def _post_message(self, payload, max_retries=None):
+        """POST to /{phone_number_id}/messages with retry on transient Meta errors."""
+        url = f"{self.base_url}/{self.phone_number_id}/messages"
+        if max_retries is None:
+            try:
+                max_retries = max(1, int(get_setting("max_retries", "3")))
+            except Exception:
+                max_retries = 3
+
+        for attempt in range(max_retries):
+            try:
+                r = requests.post(url, headers=self.headers, json=payload, timeout=15)
+                if r.status_code == 200:
+                    data = r.json()
+                    msg_id = data.get("messages", [{}])[0].get("id", "unknown")
+                    return True, msg_id
+
+                code, err_text = self._parse_api_error(r)
+                is_transient = (
+                    r.status_code == 429
+                    or r.status_code >= 500
+                    or code in self._TRANSIENT_ERROR_CODES
+                )
+                if is_transient and attempt < max_retries - 1:
+                    time.sleep(min(4, 2 ** attempt))
+                    continue
+                return False, err_text
+            except requests.exceptions.Timeout:
+                if attempt < max_retries - 1:
+                    time.sleep(min(4, 2 ** attempt))
+                    continue
+                return False, "Request timeout"
+            except Exception as e:
+                return False, str(e)
+        return False, "Max retries exhausted"
+
     def send_template(self, to_phone, template_name, language, parameters,
                        header_type=None, header_example=None, header_media_id=None):
         """
@@ -62,7 +118,6 @@ class WhatsAppAPI:
             return False, f"Invalid or unsendeable phone number ('{to_phone}')"
         to_phone = clean_phone
 
-        url = f"{self.base_url}/{self.phone_number_id}/messages"
         components = []
 
         # Header (image / video / document) — Meta requires this to match
@@ -89,7 +144,7 @@ class WhatsAppAPI:
         if parameters:
             components.append({
                 "type": "body",
-                "parameters": [{"type": "text", "text": str(p)} for p in parameters],
+                "parameters": [{"type": "text", "text": str(p) if str(p).strip() else "—"} for p in parameters],
             })
         payload = {
             "messaging_product": "whatsapp",
@@ -101,35 +156,7 @@ class WhatsAppAPI:
                 "components": components,
             },
         }
-        max_retries = int(get_setting("max_retries", "3"))
-        for attempt in range(max_retries):
-            try:
-                r = requests.post(url, headers=self.headers, json=payload, timeout=15)
-                if r.status_code == 200:
-                    data = r.json()
-                    msg_id = data.get("messages", [{}])[0].get("id", "unknown")
-                    return True, msg_id
-                # Rate-limit retry
-                if r.status_code == 429:
-                    wait = 2 ** attempt
-                    time.sleep(wait)
-                    continue
-                # Permanent failure
-                try:
-                    err = r.json().get("error", {})
-                    msg = err.get("message", r.text[:200])
-                    code = err.get("code", r.status_code)
-                    return False, f"[{code}] {msg}"
-                except Exception:
-                    return False, f"HTTP {r.status_code}: {r.text[:200]}"
-            except requests.exceptions.Timeout:
-                if attempt < max_retries - 1:
-                    time.sleep(2)
-                    continue
-                return False, "Request timeout"
-            except Exception as e:
-                return False, str(e)
-        return False, "Max retries exhausted"
+        return self._post_message(payload)
 
     def send_interactive_buttons(self, to_phone, body_text, buttons, footer_text=None):
         """Send an interactive message with up to 3 quick-reply buttons.
@@ -157,25 +184,13 @@ class WhatsAppAPI:
         if footer_text:
             interactive["footer"] = {"text": footer_text.strip()[:60]}
 
-        url = f"{self.base_url}/{self.phone_number_id}/messages"
         payload = {
             "messaging_product": "whatsapp",
             "to": to_phone,
             "type": "interactive",
             "interactive": interactive,
         }
-        try:
-            r = requests.post(url, headers=self.headers, json=payload, timeout=15)
-            if r.status_code == 200:
-                msg_id = r.json().get("messages", [{}])[0].get("id", "unknown")
-                return True, msg_id
-            try:
-                err = r.json().get("error", {})
-                return False, f"[{err.get('code', r.status_code)}] {err.get('message', r.text[:200])}"
-            except Exception:
-                return False, f"HTTP {r.status_code}: {r.text[:200]}"
-        except Exception as e:
-            return False, str(e)
+        return self._post_message(payload, max_retries=2)
 
     def send_interactive_list(self, to_phone, body_text, rows,
                                button_label="Choose an option",
@@ -221,47 +236,23 @@ class WhatsAppAPI:
         if footer_text:
             interactive["footer"] = {"text": footer_text.strip()[:60]}
 
-        url = f"{self.base_url}/{self.phone_number_id}/messages"
         payload = {
             "messaging_product": "whatsapp",
             "to": to_phone,
             "type": "interactive",
             "interactive": interactive,
         }
-        try:
-            r = requests.post(url, headers=self.headers, json=payload, timeout=15)
-            if r.status_code == 200:
-                msg_id = r.json().get("messages", [{}])[0].get("id", "unknown")
-                return True, msg_id
-            try:
-                err = r.json().get("error", {})
-                return False, f"[{err.get('code', r.status_code)}] {err.get('message', r.text[:200])}"
-            except Exception:
-                return False, f"HTTP {r.status_code}: {r.text[:200]}"
-        except Exception as e:
-            return False, str(e)
+        return self._post_message(payload, max_retries=2)
 
     def send_text(self, to_phone, text):
         """Send a free-form text message (only within 24-hour customer service window)."""
-        url = f"{self.base_url}/{self.phone_number_id}/messages"
         payload = {
             "messaging_product": "whatsapp",
             "to": to_phone,
             "type": "text",
             "text": {"body": text},
         }
-        try:
-            r = requests.post(url, headers=self.headers, json=payload, timeout=15)
-            if r.status_code == 200:
-                msg_id = r.json().get("messages", [{}])[0].get("id", "unknown")
-                return True, msg_id
-            try:
-                err = r.json().get("error", {})
-                return False, f"[{err.get('code', r.status_code)}] {err.get('message', r.text[:200])}"
-            except Exception:
-                return False, f"HTTP {r.status_code}: {r.text[:200]}"
-        except Exception as e:
-            return False, str(e)
+        return self._post_message(payload, max_retries=2)
 
     # In-memory cache for the tier info — Meta's response barely changes
     # within a day, but the dashboard hits this on every load. 5 min TTL.
@@ -309,7 +300,7 @@ class WhatsAppAPI:
                 f"{self.base_url}/{self.phone_number_id}",
                 headers=self.headers,
                 params={
-                    "fields": "messaging_limit_tier,verified_name,display_phone_number,quality_rating,name_status"
+                    "fields": "messaging_limit_tier,verified_name,display_phone_number,quality_rating,name_status,health_status,status,code_verification_status"
                 },
                 timeout=10,
             )
