@@ -25,7 +25,7 @@
         <div class="msg-date-sep">── {{ day|inbox_date }} ──</div>
         {% set ns.last_date = day %}
       {% endif %}
-      <div class="msg-row {{ m.direction }}{% if m.is_bulk %} bulk{% endif %}" data-id="{{ m.id }}">
+      <div class="msg-row {{ m.direction }}{% if m.is_bulk %} bulk{% endif %}" data-id="{{ m.id }}" data-wa-id="{{ m.wa_message_id or '' }}">
         <div class="bubble">
           {% if m.media_path %}
             {% if m.message_type in ['image', 'sticker'] %}
@@ -52,9 +52,12 @@
           <span class="bubble-time">
             {{ m.timestamp[11:16] if m.timestamp else '' }}
             {% if m.direction == 'out' %}
-              &nbsp;{% if m.status == 'read' %}<span style="color:#34b7f1;font-weight:bold;">✓✓</span>{% elif m.status == 'delivered' %}<span style="color:#94a3b8;">✓✓</span>{% elif m.status == 'sent' %}<span style="color:#94a3b8;">✓</span>{% elif m.status == 'failed' %}<span style="color:#dc2626;font-weight:bold;">✗</span>{% else %}<span style="color:#94a3b8;">⏳</span>{% endif %}
+              &nbsp;<span class="bubble-status-icon">{% if m.status == 'read' %}<span style="color:#34b7f1;font-weight:bold;">✓✓</span>{% elif m.status == 'delivered' %}<span style="color:#94a3b8;">✓✓</span>{% elif m.status == 'sent' %}<span style="color:#94a3b8;">✓</span>{% elif m.status == 'failed' %}<span style="color:#dc2626;font-weight:bold;">✗</span>{% else %}<span style="color:#94a3b8;">⏳</span>{% endif %}</span>
             {% endif %}
           </span>
+          {% if m.status == 'failed' and m.error_message %}
+          <div class="bubble-err">⚠ {{ m.error_message }}</div>
+          {% endif %}
         </div>
       </div>
     {% endfor %}
@@ -67,6 +70,7 @@
 
   <!-- Template picker (hidden by default) -->
   <div class="tpl-picker" id="tplPicker" style="display:none;">
+    <div id="inboxHealthWarn" style="display:none;margin-bottom:8px;padding:8px 10px;border-radius:8px;font-size:12px;line-height:1.4;background:#fef2f2;border:1px solid #fecaca;color:#b91c1c;"></div>
     <div class="tpl-head">
       <span>📋 Send Template</span>
       <button type="button" class="tpl-close" onclick="toggleTplPicker(false)">×</button>

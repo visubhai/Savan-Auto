@@ -64,9 +64,11 @@ def wrapped_update_chat_status(*args, **kwargs):
     try:
         wa_message_id = args[0] if len(args) > 0 else kwargs.get("wa_message_id")
         status = args[1] if len(args) > 1 else kwargs.get("status")
+        error_message = args[2] if len(args) > 2 else kwargs.get("error_message")
         notify_sse_clients("status", {
             "wa_message_id": wa_message_id,
             "status": status,
+            "error_message": error_message,
         })
     except Exception as e:
         pass
@@ -2556,16 +2558,13 @@ def inbox_send_template():
         header_media_id=tpl.get("header_media_id"),
     )
     if not ok:
-        err_msg = result
-        if "[131000]" in str(result):
-            info = api.get_phone_info_cached() or {}
-            health = info.get("health_status") or {}
-            if info.get("name_status") == "DECLINED" or health.get("can_send_message") == "LIMITED":
-                err_msg += (
-                    f"\n\nMeta Account Notice: Display name status is {info.get('name_status', 'LIMITED')} "
-                    f"and messaging tier is {info.get('messaging_limit_tier', 'TIER_250')}. "
-                    "Approve your display name in Meta WhatsApp Manager or check Meta Business Support."
-                )
+        err_msg = str(result or "Send failed")
+        if "[131000]" in err_msg or "Something went wrong" in err_msg:
+            info = api.get_phone_info() or {}
+            mh = WhatsAppAPI.extract_messaging_health(info)
+            extra = mh["blocking_reasons"] + mh["warnings"]
+            if extra:
+                err_msg += "\n\nMeta Account Status (" + mh["can_send"] + "):\n• " + "\n• ".join(extra)
         return jsonify({"ok": False, "error": err_msg}), 400
 
     # Render the body with the exact variable values used so the chat shows
@@ -2580,7 +2579,7 @@ def inbox_send_template():
         phone_clean, None, "out", content,
         wa_message_id=result, message_type="template", status="sent",
     )
-    return jsonify({"ok": True, "id": msg_id, "content": content})
+    return jsonify({"ok": True, "id": msg_id, "wa_message_id": result, "content": content})
 
 
 @app.route("/api/inbox/messages")
@@ -2777,11 +2776,7 @@ def dashboard_wa_limit():
         next_remaining = max(0, next_target - last7)
         next_pct = min(100, round(last7 * 100 / next_target))
 
-    health = info.get("health_status") or {}
-    health_notes = []
-    for ent in (health.get("entities") or []):
-        if ent.get("entity_type") == "PHONE_NUMBER":
-            health_notes.extend(ent.get("additional_info") or [])
+    mh = WhatsAppAPI.extract_messaging_health(info)
 
     return jsonify({
         "ok":                True,
@@ -2795,8 +2790,9 @@ def dashboard_wa_limit():
         "percent":           pct,
         "quality":           info.get("quality_rating", "—"),
         "name_status":       info.get("name_status", ""),
-        "health_can_send":   health.get("can_send_message", ""),
-        "health_notes":      health_notes,
+        "health_can_send":   mh["can_send"],
+        "blocking_reasons":  mh["blocking_reasons"],
+        "health_notes":      mh["warnings"],
         "display_phone":     info.get("display_phone_number", ""),
         "verified_name":     info.get("verified_name", ""),
         # Upgrade path

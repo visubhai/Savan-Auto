@@ -46,6 +46,7 @@
   .msg-row.in  .bubble { background:#f8fafc; color:#0f172a; border-bottom-left-radius:4px; border:1px solid var(--border); }
   .bubble-time { font-size:10px; opacity:.5; margin-top:4px; display:block; text-align:right; }
   .bubble-status { font-size:10px; opacity:.6; }
+  .bubble-err { margin-top:4px; padding:4px 7px; border-radius:6px; font-size:11px; background:rgba(220,38,38,0.16); color:#fca5a5; border:1px solid rgba(220,38,38,0.35); }
   .msg-date-sep { text-align:center; color:#cbd5e1; font-size:11px; margin:8px 0; }
 
   .chat-placeholder { flex:1; display:flex; flex-direction:column; align-items:center; justify-content:center; color:#94a3b8; }
@@ -435,20 +436,25 @@ function setWindowClosed(badge, warn, input, btn) {
   btn.disabled       = true;
 }
 
+function statusIconHtml(status) {
+  return status === 'read'      ? '<span style="color:#34b7f1;font-weight:bold;">✓✓</span>'
+       : status === 'delivered' ? '<span style="color:#94a3b8;">✓✓</span>'
+       : status === 'sent'      ? '<span style="color:#94a3b8;">✓</span>'
+       : status === 'failed'    ? '<span style="color:#dc2626;font-weight:bold;">✗</span>'
+       :                          '<span style="color:#94a3b8;">⏳</span>';
+}
+
 /* ── Append a message bubble ── */
 function appendBubble(m) {
   var container = document.getElementById('chatMessages');
   var row = document.createElement('div');
   row.className = 'msg-row ' + m.direction;
   row.dataset.id = m.id;
+  if (m.wa_message_id) row.setAttribute('data-wa-id', m.wa_message_id);
   var time = m.timestamp ? m.timestamp.substr(11, 5) : '';
   var statusIcon = '';
   if (m.direction === 'out') {
-    statusIcon = m.status === 'read'      ? ' <span style="color:#34b7f1;font-weight:bold;">✓✓</span>'
-              : m.status === 'delivered' ? ' <span style="color:#94a3b8;">✓✓</span>'
-              : m.status === 'sent'      ? ' <span style="color:#94a3b8;">✓</span>'
-              : m.status === 'failed'    ? ' <span style="color:#dc2626;font-weight:bold;">✗</span>'
-              :                            ' <span style="color:#94a3b8;">⏳</span>';
+    statusIcon = ' <span class="bubble-status-icon">' + statusIconHtml(m.status) + '</span>';
   }
   var body;
   if (m.media_path) {
@@ -471,10 +477,32 @@ function appendBubble(m) {
   } else {
     body = escHtml(m.content);
   }
+  var errHtml = (m.status === 'failed' && m.error_message)
+    ? '<div class="bubble-err">⚠ ' + escHtml(m.error_message) + '</div>'
+    : '';
   row.innerHTML = '<div class="bubble">' + body
-    + '<span class="bubble-time">' + time + statusIcon + '</span></div>';
+    + '<span class="bubble-time">' + time + statusIcon + '</span>' + errHtml + '</div>';
   container.appendChild(row);
   container.scrollTop = container.scrollHeight;
+}
+
+function updateBubbleStatusInDom(waId, status, errorMsg) {
+  if (!waId) return;
+  document.querySelectorAll('#chatMessages .msg-row').forEach(function(row) {
+    if (row.getAttribute('data-wa-id') === waId) {
+      var iconWrap = row.querySelector('.bubble-status-icon');
+      if (iconWrap) iconWrap.innerHTML = statusIconHtml(status);
+      if (status === 'failed' && errorMsg) {
+        var bubble = row.querySelector('.bubble');
+        if (bubble && !bubble.querySelector('.bubble-err')) {
+          var div = document.createElement('div');
+          div.className = 'bubble-err';
+          div.innerHTML = '⚠ ' + escHtml(errorMsg);
+          bubble.appendChild(div);
+        }
+      }
+    }
+  });
 }
 
 function escHtml(s) {
@@ -558,6 +586,9 @@ document.addEventListener('visibilitychange', function() {
             pollMessages();
           }
         } else if (msg.event === 'status') {
+          if (msg.data) {
+            updateBubbleStatusInDom(msg.data.wa_message_id, msg.data.status, msg.data.error_message);
+          }
           pollConversationsList();
           if (ACTIVE_PHONE) {
             pollMessages();
@@ -755,11 +786,35 @@ function filterConvs(q) {
 }
 
 /* ── Template picker ── */
+function checkInboxMetaHealth() {
+  var box = document.getElementById('inboxHealthWarn');
+  if (!box) return;
+  fetch('/api/dashboard/wa-limit?fresh=1')
+    .then(function(r){ return r.json(); })
+    .then(function(d) {
+      if (!d.ok) return;
+      if (d.health_can_send === 'BLOCKED' || (Array.isArray(d.blocking_reasons) && d.blocking_reasons.length)) {
+        var msg = (d.blocking_reasons && d.blocking_reasons.length)
+          ? d.blocking_reasons.join(' ')
+          : 'Meta has blocked outbound template messages on this WhatsApp Business Account.';
+        box.textContent = '🚫 Meta Blocked Sending: ' + msg;
+        box.style.background = '#fef2f2';
+        box.style.borderColor = '#fecaca';
+        box.style.color = '#b91c1c';
+        box.style.display = '';
+      } else {
+        box.style.display = 'none';
+      }
+    })
+    .catch(function(){});
+}
+
 function toggleTplPicker(force) {
   var p = document.getElementById('tplPicker');
   if (!p) return;
   var open = (force === undefined) ? (p.style.display === 'none') : !!force;
   p.style.display = open ? '' : 'none';
+  if (open) checkInboxMetaHealth();
 }
 
 function onTplPickerChange() {
@@ -796,7 +851,7 @@ function sendTemplateFromInbox() {
     if (data.ok) {
       if (navigator.vibrate) navigator.vibrate([15]);
       appendBubble({
-        id: data.id, direction: 'out',
+        id: data.id, wa_message_id: data.wa_message_id, direction: 'out',
         content: data.content || ('📋 Sent template: ' + tpl),
         timestamp: new Date(Date.now() + 330*60000).toISOString().replace('T',' ').substr(0,19),
         status: 'sent'

@@ -253,17 +253,21 @@ function loadWaLimit(forceFresh) {
                       (d.quality === 'YELLOW') ? '#ca8a04' :
                       (d.quality === 'RED') ? 'var(--error)' : 'var(--muted)';
 
+      // Surface Meta blocking errors (e.g. 141006 payment error) in red
+      if (d.health_can_send === 'BLOCKED' || (Array.isArray(d.blocking_reasons) && d.blocking_reasons.length)) {
+        var bMsg = (d.blocking_reasons && d.blocking_reasons.length)
+          ? d.blocking_reasons.join(' ')
+          : 'Meta has blocked outbound business-initiated messages on this WABA.';
+        err.textContent = '🚫 Meta Blocked Sending: ' + bMsg;
+        err.style.display = '';
+      }
+
       // Surface Meta account / display-name / tier warnings even when manual override is set
       var warn = document.getElementById('waHealthWarn');
       if (warn) {
-        var warns = [];
-        if (d.name_status === 'DECLINED') {
-          warns.push('Meta Display Name is DECLINED (actual Meta tier: ' + (d.tier || 'TIER_250') + ').');
-        } else if (d.health_can_send === 'LIMITED') {
+        var warns = Array.isArray(d.health_notes) ? d.health_notes.slice() : [];
+        if (d.health_can_send === 'LIMITED' && !warns.length) {
           warns.push('Meta sending status is LIMITED (actual Meta tier: ' + (d.tier || '—') + ').');
-        }
-        if (Array.isArray(d.health_notes) && d.health_notes.length) {
-          warns.push(d.health_notes.join(' '));
         }
         if (warns.length) {
           warn.textContent = '⚠ ' + warns.join(' ');

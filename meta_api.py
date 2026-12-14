@@ -328,6 +328,50 @@ class WhatsAppAPI:
         except Exception as e:
             return {"error": str(e)}
 
+    @staticmethod
+    def extract_messaging_health(info):
+        """Extract overall messaging health, blocking errors (e.g. 141006 payment
+        failure), and warnings across WABA, BUSINESS, APP, and PHONE_NUMBER entities.
+        Ignores SIP calling errors (138024/138025) that do not affect messaging.
+        """
+        if not info or info.get("error"):
+            return {"can_send": "UNKNOWN", "blocking_reasons": [], "warnings": []}
+
+        health = info.get("health_status") or {}
+        can_send = (health.get("can_send_message") or "AVAILABLE").upper()
+        blocking = []
+        warnings = []
+
+        for ent in (health.get("entities") or []):
+            etype = ent.get("entity_type") or ""
+            ent_can = (ent.get("can_send_message") or "").upper()
+            for err in (ent.get("errors") or []):
+                code = err.get("error_code")
+                # SIP calling errors do not block WhatsApp messaging
+                if code in (138024, 138025):
+                    continue
+                desc = (err.get("error_description") or "").strip()
+                sol = (err.get("possible_solution") or "").strip()
+                msg = f"[{code}] {desc}".strip() if code else desc
+                if sol and sol not in msg:
+                    msg += f" — {sol}"
+                if ent_can == "BLOCKED" or can_send == "BLOCKED":
+                    blocking.append(msg)
+                else:
+                    warnings.append(msg)
+            for note in (ent.get("additional_info") or []):
+                if note and note not in warnings:
+                    warnings.append(note)
+
+        if info.get("name_status") == "DECLINED":
+            warnings.insert(0, f"Meta Display Name is DECLINED (actual Meta tier: {info.get('messaging_limit_tier') or 'TIER_250'}).")
+
+        return {
+            "can_send": can_send,
+            "blocking_reasons": blocking,
+            "warnings": warnings,
+        }
+
     def upload_media(self, content_bytes, mime_type, filename="media"):
         """Upload bytes to Meta's Media API, return media_id (valid ~30 days).
 
